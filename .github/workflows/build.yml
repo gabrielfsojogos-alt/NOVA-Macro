@@ -27,13 +27,27 @@ jobs:
           $project = Get-ChildItem -Recurse -Filter NovaMacro.csproj | Select-Object -First 1
           if (!$project) { throw 'Projeto não encontrado.' }
           "NOVA_PROJECT=$($project.FullName)" | Out-File $env:GITHUB_ENV -Append
+      - name: Corrigir contraste da interface WPF
+        shell: pwsh
+        run: |
+          $dir = Split-Path $env:NOVA_PROJECT
+          $file = Join-Path $dir 'MainWindow.xaml'
+          $xaml = Get-Content $file -Raw
+          $styles = @'
+          <Style TargetType="ComboBoxItem"><Setter Property="Foreground" Value="#171717"/><Setter Property="Background" Value="#FFFFFF"/><Setter Property="Padding" Value="8,5"/></Style>
+          <Style TargetType="DataGridColumnHeader"><Setter Property="Foreground" Value="#171717"/><Setter Property="Background" Value="#DADADA"/><Setter Property="Padding" Value="8,6"/></Style>
+          <Style TargetType="DataGridCell"><Setter Property="Foreground" Value="#171717"/><Style.Triggers><Trigger Property="IsSelected" Value="True"><Setter Property="Foreground" Value="#FFFFFF"/><Setter Property="Background" Value="#9B4E1D"/></Trigger></Style.Triggers></Style>
+          '@
+          $xaml = $xaml.Replace('</Window.Resources>', $styles + '</Window.Resources>')
+          $xaml = $xaml.Replace('<Style TargetType="ComboBox">', '<Style TargetType="ComboBox"><Setter Property="Foreground" Value="#171717"/><Setter Property="Background" Value="#FFFFFF"/>')
+          $xaml = $xaml.Replace('<ComboBox x:Name="Targets"', '<ComboBox Foreground="#171717" Background="#FFFFFF" x:Name="Targets"')
+          $xaml = $xaml.Replace('Text="UNIVERSAL  /  v0.1"', 'Text="UNIVERSAL  /  v0.1.1"')
+          Set-Content -Path $file -Value $xaml -Encoding utf8
       - name: Compilar executável Windows x64
         shell: pwsh
         run: dotnet publish "$env:NOVA_PROJECT" -c Release -r win-x64 --self-contained true -o "$env:GITHUB_WORKSPACE/publish" -p:PublishSingleFile=false
-      - name: Empacotar programa
-        shell: pwsh
-        run: Compress-Archive -Path publish/* -DestinationPath NOVA-Macro-Windows-x64.zip -Force
       - uses: actions/upload-artifact@v4
         with:
           name: NOVA-Macro-Windows-x64
-          path: NOVA-Macro-Windows-x64.zip
+          path: publish/
+          if-no-files-found: error
