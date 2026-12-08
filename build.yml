@@ -1,0 +1,39 @@
+name: Compilar NOVA Macro
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'src/**'
+      - '*.zip'
+      - '.github/workflows/build.yml'
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Localizar projeto ou extrair ZIP
+        shell: pwsh
+        run: |
+          if (!(Test-Path 'src/NovaMacro.csproj')) {
+            $zip = Get-ChildItem -File -Filter 'NOVA-Macro*.zip' | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+            if (!$zip) { throw 'Envie o ZIP NOVA-Macro ou os arquivos do projeto.' }
+            Expand-Archive $zip.FullName -DestinationPath extracted -Force
+          }
+          $project = Get-ChildItem -Recurse -Filter NovaMacro.csproj | Select-Object -First 1
+          if (!$project) { throw 'Projeto não encontrado.' }
+          "NOVA_PROJECT=$($project.FullName)" | Out-File $env:GITHUB_ENV -Append
+      - name: Compilar executável Windows x64
+        shell: pwsh
+        run: dotnet publish "$env:NOVA_PROJECT" -c Release -r win-x64 --self-contained true -o "$env:GITHUB_WORKSPACE/publish" -p:PublishSingleFile=false
+      - name: Empacotar programa
+        shell: pwsh
+        run: Compress-Archive -Path publish/* -DestinationPath NOVA-Macro-Windows-x64.zip -Force
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NOVA-Macro-Windows-x64
+          path: NOVA-Macro-Windows-x64.zip
