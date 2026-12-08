@@ -43,6 +43,96 @@ jobs:
           $xaml = $xaml.Replace('<ComboBox x:Name="Targets"', '<ComboBox Foreground="#171717" Background="#FFFFFF" x:Name="Targets"')
           $xaml = $xaml.Replace('Text="UNIVERSAL  /  v0.1"', 'Text="UNIVERSAL  /  v0.1.1"')
           Set-Content -Path $file -Value $xaml -Encoding utf8
+      - name: Integrar teste visual Portal e Mina
+        shell: pwsh
+        run: |
+          $dir = Split-Path $env:NOVA_PROJECT
+          $file = Join-Path $dir 'MainWindow.xaml'
+          $xaml = Get-Content $file -Raw
+          $needle = '<Button Content="Salvar" Click="Save_Click"/></WrapPanel>'
+          if (!$xaml.Contains($needle)) { throw 'Barra de macro não encontrada.' }
+          $xaml = $xaml.Replace($needle, '<Button Content="Salvar" Click="Save_Click"/></WrapPanel><WrapPanel Margin="0,36,0,0" VerticalAlignment="Top"><Button Content="Configurar Portal + Mina" Click="MineSetup_Click"/><Button Content="Testar Portal + Mina" Background="#D96723" Click="MineRun_Click"/></WrapPanel>')
+          $xaml = $xaml.Replace('<DataGrid Grid.Row="1"', '<DataGrid Grid.Row="1"')
+          # Coloca os botões em uma segunda linha do painel existente.
+          $xaml = $xaml.Replace('</WrapPanel><WrapPanel Margin="0,36,0,0" VerticalAlignment="Top">', '')
+          $xaml = $xaml.Replace('v0.1.1"', 'v0.2.0"')
+          Set-Content -Path $file -Value $xaml -Encoding utf8
+          $source = @'
+          using System;
+          using System.IO;
+          using System.Linq;
+          using System.Text.Json;
+          using System.Threading;
+          using System.Threading.Tasks;
+          using System.Windows;
+          using System.Windows.Controls;
+          using System.Windows.Media;
+          namespace NovaMacro;
+          public partial class MainWindow {
+           public sealed class MineConfig {
+            public MacroStep? Eye {get;set;}
+            public MacroStep? Mine {get;set;}
+            public MacroStep? Elite {get;set;}
+            public MacroStep? Confirm {get;set;}
+            public MacroStep? Success {get;set;}
+           }
+           static string MinePath=>Path.Combine(Engine.Root,"portal-mina-visual.json");
+           static MineConfig ReadMine()=>File.Exists(MinePath)?JsonSerializer.Deserialize<MineConfig>(File.ReadAllText(MinePath))??new MineConfig():new MineConfig();
+           static void WriteMine(MineConfig c){Directory.CreateDirectory(Engine.Root);File.WriteAllText(MinePath,JsonSerializer.Serialize(c,new JsonSerializerOptions{WriteIndented=true}));}
+           static MacroStep? GetRef(MineConfig c,int i)=>i switch{0=>c.Eye,1=>c.Mine,2=>c.Elite,3=>c.Confirm,_=>c.Success};
+           static void SetRef(MineConfig c,int i,MacroStep? s){switch(i){case 0:c.Eye=s;break;case 1:c.Mine=s;break;case 2:c.Elite=s;break;case 3:c.Confirm=s;break;default:c.Success=s;break;}}
+           static readonly string[] MineNames={"Portal do olho","Mina comum","Mina elite (opcional)","Botão de coleta / confirmação (opcional)","Indicador de coleta concluída (opcional)"};
+           async void MineSetup_Click(object sender,RoutedEventArgs e){
+            if(busy)return;
+            try{
+             var h=Target().Handle;bool screen=ScreenMode.IsChecked==true;var c=ReadMine();
+             var d=new Window{Title="Configurar Portal + Mina",Owner=this,Width=590,Height=440,WindowStartupLocation=WindowStartupLocation.CenterOwner,Background=new SolidColorBrush(Color.FromRgb(30,30,30)),Foreground=Brushes.White};
+             var p=new StackPanel{Margin=new Thickness(20)};d.Content=p;
+             p.Children.Add(new TextBlock{Text="Escolha um elemento visível no jogo. Depois de capturar o olho, entre manualmente no portal para capturar a mina.",TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,0,0,12)});
+             int chosen=-1;bool remove=false;
+             for(int i=0;i<MineNames.Length;i++){int index=i;var row=new DockPanel{Margin=new Thickness(0,3,0,3)};var del=new Button{Content="Limpar",Width=65,Margin=new Thickness(4),Foreground=Brushes.Black,IsEnabled=GetRef(c,i)!=null};DockPanel.SetDock(del,Dock.Right);del.Click+=(_,_)=>{chosen=index;remove=true;d.DialogResult=true;};row.Children.Add(del);var b=new Button{Content=MineNames[i]+(GetRef(c,i)!=null?" • salvo":" • capturar"),Margin=new Thickness(4),Padding=new Thickness(8),Foreground=Brushes.Black};b.Click+=(_,_)=>{chosen=index;d.DialogResult=true;};row.Children.Add(b);p.Children.Add(row);}
+             p.Children.Add(new TextBlock{Text="Para testar diretamente na sala da mina, basta configurar uma mina. Se precisar confirmar a coleta, capture também o botão de confirmação.",TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,12,0,0)});
+             if(d.ShowDialog()!=true||chosen<0)return;
+             if(remove){SetRef(c,chosen,null);WriteMine(c);Log("Referência removida: "+MineNames[chosen]);return;}
+             cancellation=new CancellationTokenSource();var ct=cancellation.Token;SetBusy();
+             try{Log("Capture "+MineNames[chosen]+": selecione o jogo nos próximos 3 segundos.");WindowState=WindowState.Minimized;await Task.Delay(3000,ct);using var frame=await Task.Run(()=>Native.Capture(h,screen),ct);ct.ThrowIfCancellationRequested();WindowState=WindowState.Normal;var cap=new CaptureWindow(frame){Owner=this,Title="Marque o centro: "+MineNames[chosen]};if(cap.ShowDialog()==true&&cap.Step!=null){cap.Step.Action="Clique";cap.Step.Threshold=.88;cap.Step.TimeoutMs=15000;SetRef(c,chosen,cap.Step);WriteMine(c);Log("Referência salva: "+MineNames[chosen]);}}
+             finally{cancellation?.Dispose();cancellation=null;SetBusy();WindowState=WindowState.Normal;}
+            }catch(OperationCanceledException){Log("Captura cancelada.");}catch(Exception ex){Fail(ex);}
+           }
+           async void MineRun_Click(object sender,RoutedEventArgs e){
+            if(busy)return;
+            try{
+             var h=Target().Handle;var c=ReadMine();bool bg=BackgroundMode.IsChecked==true,screen=ScreenMode.IsChecked==true;
+             if(bg&&screen)throw new InvalidOperationException("Desmarque captura de tela visível para usar segundo plano.");
+             if(c.Mine==null&&c.Elite==null)throw new InvalidOperationException("Configure ao menos uma imagem da mina antes do teste.");
+             var mode=System.Windows.MessageBox.Show(this,"Sim: começar no mapa com o olho visível.\nNão: começar diretamente na sala da mina.\nCancelar: não executar.","Portal + Mina | modo de teste",MessageBoxButton.YesNoCancel,MessageBoxImage.Question);
+             if(mode==MessageBoxResult.Cancel)return;bool portal=mode==MessageBoxResult.Yes;
+             if(portal&&c.Eye==null)throw new InvalidOperationException("Configure a referência do olho primeiro.");
+             cancellation=new CancellationTokenSource();var ct=cancellation.Token;SetBusy();Status.Text="Portal + Mina em teste • F8";Log("Teste único iniciado. Não serão excluídos planos ou comprada energia.");
+             if(!bg)WindowState=WindowState.Minimized;await Task.Delay(3000,ct);
+             await Task.Run(async ()=>{
+              async Task Find(string label,MacroStep[] refs,int timeout,bool click){
+               Log("Procurando "+label+"...");var sw=System.Diagnostics.Stopwatch.StartNew();
+               while(sw.ElapsedMilliseconds<timeout){ct.ThrowIfCancellationRequested();using var frame=Native.Capture(h,screen);
+                foreach(var s in refs){var m=Engine.Match(frame,s);if(!m.HasValue)continue;ct.ThrowIfCancellationRequested();Log(label+" localizado: "+m.Value.score.ToString("P0"));if(click)Native.Click(h,m.Value.x,m.Value.y,false,bg);return;}
+                await Task.Delay(500,ct);
+               }
+               throw new InvalidOperationException(label+" não localizado. Teste interrompido.");
+              }
+              if(portal){await Find("portal do olho",new[]{c.Eye!},15000,true);await Task.Delay(1800,ct);}
+              var mines=new[]{c.Elite,c.Mine}.Where(x=>x!=null).Cast<MacroStep>().ToArray();
+              await Find("mina comum ou elite",mines,20000,true);await Task.Delay(1000,ct);
+              if(c.Confirm!=null){await Find("confirmação de coleta",new[]{c.Confirm},15000,true);await Task.Delay(1000,ct);}
+              if(c.Success!=null){await Find("indicador de coleta concluída",new[]{c.Success},15000,false);Log("Indicador visual de conclusão encontrado.");}
+              else Log("Ações enviadas. Confirme no jogo se a coleta ocorreu; não há indicador configurado.");
+             },ct);
+             Status.Text="Teste encerrado";
+            }catch(OperationCanceledException){Status.Text="Parado";Log("Teste interrompido.");}catch(Exception ex){Fail(ex);}
+            finally{cancellation?.Dispose();cancellation=null;SetBusy();WindowState=WindowState.Normal;}
+           }
+          }
+          '@
+          Set-Content -Path (Join-Path $dir 'MineVisual.cs') -Value $source -Encoding utf8
       - name: Compilar executável Windows x64
         shell: pwsh
         run: dotnet publish "$env:NOVA_PROJECT" -c Release -r win-x64 --self-contained true -o "$env:GITHUB_WORKSPACE/publish" -p:PublishSingleFile=false
